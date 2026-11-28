@@ -32,10 +32,10 @@ KEEP = {"lit_moves", "PB_RANGE", "DOWN_FLOOR", "FORBIDDEN", "MAX_NNZ", "BUDGET",
 # written separately, trimmed (no held-out test names, only the round's profile)
 TRIMMED = {"BUDGET", "ATTRACTOR_PROFILES", "TEST_DISEASE"}
 LEAK = re.compile(r"Qwen|DeltaNet|linear_attn|27\.1[0-3]|31\.5|\bdV\b|\bC3\b|\bround[ -]?[1-6]\b|HANDOFF_|"
-                  r"B_translate|A_readout|ridge|N_off|P_off", re.I)
+                  r"B_translate|A_readout|ridge|\bN_off\b|\bP_off\b", re.I)
 # attractor rounds are INFORMED (the brief carries the manual attractor findings, model names included). What must
 # not leak there: the earlier asym-repair rounds, and anything naming the held-out data (tests, wordings, domain).
-LEAK_ASYM_ROUNDS = r"\bdV\b|\bC3\b|\bround[ -]?[1-6]\b|HANDOFF_|B_translate|A_readout|ridge|N_off|P_off|31\.5"
+LEAK_ASYM_ROUNDS = r"\bdV\b|\bC3\b|\bround[ -]?[1-6]\b|HANDOFF_|B_translate|A_readout|ridge|\bN_off\b|\bP_off\b|31\.5"
 
 
 def attractor_leak(suite):
