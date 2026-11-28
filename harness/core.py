@@ -219,9 +219,8 @@ class Model:
             h = kwargs.get("hidden_states", args[0] if args else None)
             T, dt = h.shape[1], h.dtype
             seg = self._cur_tgt_seg
-            for k in (s["from"], s["to"]):
-                if k not in seg:
-                    raise ValueError(f"block_attention: segment {k!r} not in this prompt (have {sorted(seg)})")
+            if s["from"] not in seg or s["to"] not in seg:
+                return None     # prompt without these segments (e.g. the general yes/no guard questions): no block
             (qa, qb), (ka, kb) = seg[s["from"]], seg[s["to"]]
             nh = getattr(mod, "num_heads", None) or self.cfg.num_attention_heads
             m = kwargs.get("attention_mask")
