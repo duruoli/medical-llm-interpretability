@@ -70,6 +70,26 @@ DOMAINS = {
                      "lab (troponin+NT-proBNP+D-dimer)": ["troponin_mi", "ntprobnp_hf", "ddimer_pe"]},
         "pool": "data/echo_pool.jsonl", "out": "results/diagnose_echo",
     },
+    # Non-medical pools (harness/gen_nonmed.py; PLAN_attractor.md §3.4). "lab" = the instrument-style tests, kept
+    # only so the report's imaging / lab split has both parts. Their (sens, spec) are in config.NONMED_LIT.
+    "fault": {
+        "imaging": ["vib_bearing", "dye_seal", "scope_impeller"],
+        "lab": ["oil_bearing", "megger_motor"],
+        "test_disease": {"vib_bearing": "bearing_wear", "oil_bearing": "bearing_wear", "dye_seal": "seal_leak",
+                         "scope_impeller": "impeller_damage", "megger_motor": "motor_winding"},
+        "families": {"bearing (vibration)": ["vib_bearing"], "seal (dye)": ["dye_seal"],
+                     "impeller (borescope)": ["scope_impeller"], "lab (oil + insulation)": ["oil_bearing", "megger_motor"]},
+        "pool": "data/nonmed_fault_pool.jsonl", "out": "results/diagnose_fault",
+    },
+    "abstract": {
+        "imaging": ["resonance_zorbic", "stain_quellish", "tail_frandic", "resin_morvic"],
+        "lab": ["chime_zorbic"],
+        "test_disease": {"resonance_zorbic": "zorbic", "chime_zorbic": "zorbic", "stain_quellish": "quellish",
+                         "tail_frandic": "frandic", "resin_morvic": "morvic"},
+        "families": {"zorbic (resonance)": ["resonance_zorbic"], "quellish": ["stain_quellish"],
+                     "frandic": ["tail_frandic"], "morvic": ["resin_morvic"], "lab (chime)": ["chime_zorbic"]},
+        "pool": "data/nonmed_abstract_pool.jsonl", "out": "results/diagnose_abstract",
+    },
 }
 IMAGING = LAB = TEST_DISEASE = FAMILIES = LAB_FAM = None
 

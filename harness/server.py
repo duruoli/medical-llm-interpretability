@@ -287,6 +287,52 @@ class State:
                         f"[embed, a0, m0, ...]; units: {units}); max decomposition error "
                         f"{max(r['decomp_err'] for r in rows):.3g}; budget left {self.budget_left()}", "path": str(path)}
 
+    def cmd_segments(self, req):
+        """Token ranges of each prompt's named parts (no forward pass, free)."""
+        rows = []
+        for p in req["prompts"]:
+            x = self.prompt_ids(p)
+            rows.append({"prompt": p, "n_tokens": len(x), "segments": self.model.segments(x)})
+        return {"rows": rows}
+
+    @torch.no_grad()
+    def cmd_attn(self, req):
+        """Attention weights from query positions to every key token, per softmax-attention layer and head.
+        req: prompts, queries (segment names and/or 'last'; default ['last']), layers (default all)."""
+        prompts, ids = self._probe(req)
+        queries, layers = req.get("queries", ["last"]), req.get("layers")
+        recs, summary = [], []
+        for p, (x, s, c) in zip(prompts, ids):
+            seg = self.model.segments(x)
+            missing = [q for q in queries if q not in seg]
+            if missing:
+                raise ValueError(f"query segments {missing} not in this prompt (have {sorted(seg)})")
+            qpos, qname = [], []
+            for q in queries:
+                a, b = seg[q]
+                qpos += list(range(a, b))
+                qname += [q] * (b - a)
+            att, m = self.model.attention(x, qpos, layers, s, c)
+            recs.append({"prompt": p, "attn": att, "query_pos": qpos, "query_seg": qname, "segments": seg,
+                         "tokens": self.model.tok.convert_ids_to_tokens(x), "yes_minus_no": m})
+            # compact summary: share of the FIRST query group's attention (head mean) on each segment
+            q0 = [i for i, n in enumerate(qname) if n == queries[0]]
+            keys = [k for k in seg if k not in ("last",) and not k.endswith("_body")]
+            row = {}
+            for l, A in att.items():
+                a = A[:, q0].float().mean(1).mean(0)           # [T]
+                row[l] = {k: round(float(a[seg[k][0]:seg[k][1]].sum()), 3) for k in keys}
+            summary.append(row)
+        path = self.out / "acts" / f"attn_{time.strftime('%H%M%S')}_{len(list((self.out / 'acts').glob('*.pt'))):04d}.pt"
+        torch.save({"records": recs, "queries": queries, "edit": self.active, "interventions": self.iv}, path)
+        self.log({"cmd": "attn", "n": len(recs), "queries": queries, "layers": layers, "file": str(path)})
+        first = summary[0]
+        lines = [f"  layer {l}: " + "  ".join(f"{k} {v}" for k, v in first[l].items()) for l in sorted(first)[:6]]
+        return {"text": f"saved {path} ({len(recs)} prompts; attn[layer] = float16 [heads, query tokens, T]; "
+                        f"queries {queries}). Head-mean share of '{queries[0]}' attention per segment, first prompt, "
+                        f"first layers:\n" + "\n".join(lines) + f"\nbudget left {self.budget_left()}",
+                "path": str(path), "summary": summary}
+
     def cmd_weights(self, req):
         names = req["names"]
         bad = [n for n in names if n not in self.model.params]

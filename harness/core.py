@@ -33,6 +33,55 @@ def chat(tok, text):
                                    add_generation_prompt=True, enable_thinking=False)
 
 
+_HIST_LABEL = re.compile(r"^(Patient history|Maintenance log|Survey notes|[A-Za-z ]*history):$")
+
+
+def token_segments(s, text, offsets):
+    """Token ranges of the named parts of a prompt. s = the full chat string, text = the raw prompt inside it,
+    offsets = the tokenizer's (char start, char end) per token of s. Parts are the prompt's blank-line-separated
+    blocks: setting (first block), history (the block whose first line is a history label; history_body without
+    the label), result ("New test result:" block; result_body without the label), question (the block before the
+    last), instruction (the last block, "Answer Yes or No only."), any other block{i}; plus template_pre /
+    template_post (chat template tokens around the prompt) and last (the answer position)."""
+    T = len(offsets)
+    segs = {"last": (T - 1, T)}
+    off = s.find(text)
+    if off < 0 or not text:
+        return segs
+
+    def rng(a, b):
+        idx = [i for i, (x, y) in enumerate(offsets) if x < b and y > a]
+        return (idx[0], idx[-1] + 1) if idx else None
+
+    blocks = list(re.finditer(r"[^\n]+(?:\n[^\n]+)*", text))
+    for i, m in enumerate(blocks):
+        a, b = off + m.start(), off + m.end()
+        first = m.group().split("\n", 1)[0]
+        body = (a + len(first) + 1, b) if "\n" in m.group() else None
+        if first.startswith("New test result:"):
+            name, sub = "result", "result_body"
+        elif _HIST_LABEL.match(first):
+            name, sub = "history", "history_body"
+        elif i == len(blocks) - 1:
+            name, sub = "instruction", None
+        elif i == len(blocks) - 2 and m.group().rstrip().endswith("?"):
+            name, sub = "question", None
+        elif i == 0:
+            name, sub = "setting", None
+        else:
+            name, sub = f"block{i}", None
+        r = rng(a, b)
+        if r:
+            segs[name] = r
+        if sub and body and rng(*body):
+            segs[sub] = rng(*body)
+    first_tok = rng(off, off + len(text))
+    if first_tok:
+        segs["template_pre"] = (0, first_tok[0])
+        segs["template_post"] = (first_tok[1], T)
+    return segs
+
+
 def attn_child(layer):
     """Name of a decoder layer's attention (token-mixing) sub-module."""
     return next(n for n, _ in layer.named_children() if "attn" in n or n == "mixer")
@@ -57,6 +106,7 @@ class Model:
         self.edited = {}        # name -> device copy of the EDITED weight (to swap back after a freeze run)
         self.active = []        # names currently carrying an edit
         self._ids = {}
+        self._segs = {}         # tuple(ids) -> {segment name: (first token, end token)}
         # interventions
         self.layers_prefix = next(n[:-2] for n, _ in self.hf.named_modules() if re.fullmatch(r".*\.layers\.0", n))
         self.cfg = getattr(self.hf.config, "text_config", self.hf.config)
@@ -140,8 +190,16 @@ class Model:
             if s["type"] == "patch":
                 src = self._patch_src[k]
                 pos = s.get("positions", "last")
-                for p in ([-1] if pos == "last" else pos):
-                    h2[0, T + p] = src[src.shape[0] + p]
+                if isinstance(pos, str) and pos.startswith("segment:"):
+                    seg = pos.split(":", 1)[1]
+                    (a, b), (a2, b2) = self._cur_seg[0][seg], self._cur_seg[1][seg]
+                    if b - a != b2 - a2:
+                        raise ValueError(f"segment {seg!r} has {b - a} tokens in the prompt but {b2 - a2} in "
+                                         "patch_from; patch only segments with identical text (history, question)")
+                    h2[0, a:b] = src[a2:b2]
+                else:
+                    for p in ([-1] if pos == "last" else pos):
+                        h2[0, T + p] = src[src.shape[0] + p]
             else:
                 idx = self._positions(s.get("positions", "last"), T)
                 x = h2[:, idx].float()
@@ -153,6 +211,30 @@ class Model:
                 h2[:, idx] = x.to(h2.dtype)
             return (h2,) + tuple(out[1:]) if isinstance(out, tuple) else h2
         return hook
+
+    def _block_hook(self, s):
+        def pre(mod, args, kwargs):
+            if self._mode != "on":
+                return None
+            h = kwargs.get("hidden_states", args[0] if args else None)
+            T, dt = h.shape[1], h.dtype
+            seg = self._cur_tgt_seg
+            for k in (s["from"], s["to"]):
+                if k not in seg:
+                    raise ValueError(f"block_attention: segment {k!r} not in this prompt (have {sorted(seg)})")
+            (qa, qb), (ka, kb) = seg[s["from"]], seg[s["to"]]
+            nh = getattr(mod, "num_heads", None) or self.cfg.num_attention_heads
+            m = kwargs.get("attention_mask")
+            neg = torch.finfo(dt).min
+            if m is None or m.dim() != 4:
+                m = torch.full((T, T), neg, device=h.device, dtype=dt).triu(1)[None, None]
+            m = m[..., :T, :T].to(dt).expand(1, nh, T, T).clone()
+            heads = range(nh) if s.get("heads", "all") == "all" else s["heads"]
+            for hd in heads:
+                m[0, hd, qa:qb, ka:kb] = neg
+            kwargs["attention_mask"] = m
+            return args, kwargs
+        return pre
 
     def _ablate_hook(self, idx, scale):
         def pre(mod, args):
@@ -191,8 +273,12 @@ class Model:
                 s, t = dict(s), s["type"]
                 if t in ("add", "project", "patch"):
                     pos = s.get("positions", "last")
-                    if t == "patch" and pos != "last" and any(p >= 0 for p in pos):
-                        raise ValueError("patch positions must be 'last' or negative ints (counted from the end)")
+                    if isinstance(pos, str) and pos.startswith("segment:"):
+                        if t != "patch":
+                            raise ValueError("'segment:<name>' positions are for patch only")
+                    elif t == "patch" and pos != "last" and any(p >= 0 for p in pos):
+                        raise ValueError("patch positions must be 'last', 'segment:<name>' or negative ints "
+                                         "(counted from the end)")
                     name = s.get("module") or self.layer_module(s["layer"])
                     mod = self.hf.get_submodule(name)
                     if t != "patch":
@@ -220,6 +306,18 @@ class Model:
                     self._iv_hooks.append(mod.register_forward_pre_hook(
                         self._ablate_hook(idx, s.get("scale", 1.0))))
                     desc.append(f"ablate heads {s['heads']} of layer {s['layer']} x{s.get('scale', 1.0)} (head_dim {hd})")
+                elif t == "block_attention":
+                    # stop the query tokens of segment `from` attending to the key tokens of segment `to`
+                    # (softmax-attention layers only; the mask is added before the softmax)
+                    layer = self.hf.get_submodule(self.layer_module(s["layer"]))
+                    child = attn_child(layer)
+                    if child != "self_attn":
+                        raise ValueError(f"layer {s['layer']} has no softmax attention ({child}); block_attention "
+                                         "works on full-attention layers only")
+                    mod = layer.get_submodule(child)
+                    heads = s.get("heads", "all")
+                    self._iv_hooks.append(mod.register_forward_pre_hook(self._block_hook(s), with_kwargs=True))
+                    desc.append(f"block_attention layer {s['layer']} heads {heads}: {s['from']} -/-> {s['to']}")
                 elif t == "patch_units":
                     kind = s.get("kind", "mlp")
                     if kind not in ("mlp", "heads"):
@@ -266,9 +364,21 @@ class Model:
         unit_ctx = (source ids, cell key) for patch_units; None -> patch_units leave this prompt alone."""
         try:
             self._unit_key, self._unit_src = None, {}
+            self._cur_tgt_seg = self.segments(x[0].tolist())
             if any(s["type"] == "patch" for s in self.iv_specs):
                 if patch_ids is None:
                     raise ValueError("a patch intervention is active: every prompt needs 'patch_from'")
+                if any(isinstance(s.get("positions"), str) and s["positions"].startswith("segment:")
+                       for s in self.iv_specs if s["type"] == "patch"):
+                    tgt, src = self.segments(x[0].tolist()), self.segments(patch_ids)
+                    for s in self.iv_specs:
+                        pos = s.get("positions")
+                        if s["type"] == "patch" and isinstance(pos, str) and pos.startswith("segment:"):
+                            seg = pos.split(":", 1)[1]
+                            if seg not in tgt or seg not in src:
+                                raise ValueError(f"segment {seg!r} not found in the prompt or its patch_from "
+                                                 f"(have {sorted(tgt)})")
+                    self._cur_seg = (tgt, src)
                 self._mode = "capture_patch"
                 self.hf(torch.tensor([patch_ids], device=self.device), logits_to_keep=1)
             if unit_ctx is not None and self.has_unit_patch():
@@ -293,8 +403,39 @@ class Model:
         key = (text, raw)
         if key not in self._ids:
             s = text if raw else chat(self.tok, text)
-            self._ids[key] = self.tok(s, add_special_tokens=False).input_ids
+            enc = self.tok(s, add_special_tokens=False, return_offsets_mapping=True)
+            self._ids[key] = enc.input_ids
+            self._segs[tuple(enc.input_ids)] = token_segments(s, text, enc.offset_mapping)
         return self._ids[key]
+
+    def segments(self, ids):
+        """{name: (start, end)} token ranges of a prompt made by ids(); {} if unknown."""
+        return self._segs.get(tuple(ids), {})
+
+    @torch.no_grad()
+    def attention(self, ids, query_pos, layers=None, patch_ids=None, unit_ctx=None):
+        """Softmax attention weights of one prompt (active edit and interventions apply), rows = query_pos only.
+        Returns ({layer: float16 tensor [heads, len(query_pos), T]}, margin). Layers without softmax attention
+        (linear attention / DeltaNet in hybrid models) are absent."""
+        prev = getattr(self.hf.config, "_attn_implementation", None) or "sdpa"
+        self.hf.set_attn_implementation("eager")
+        try:
+            x = torch.tensor([ids], device=self.device)
+            out = self._forward(x, patch_ids, unit_ctx, output_attentions=True)
+        finally:
+            self.hf.set_attn_implementation(prev)
+        atts = [a for a in (out.attentions or ()) if a is not None]
+        nL = self.cfg.num_hidden_layers
+        lt = getattr(self.cfg, "layer_types", None)
+        lids = list(range(nL)) if len(atts) == nL else [i for i, t in enumerate(lt or []) if "full" in str(t)]
+        if len(lids) != len(atts):
+            raise ValueError(f"cannot map {len(atts)} attention tensors to layers")
+        lg = out.logits[0, -1].float()
+        m = float(lg[self.yn[0]] - lg[self.yn[1]])
+        q = torch.tensor(query_pos, device=self.device)
+        res = {l: A[0][:, q].detach().to("cpu", torch.float16) for l, A in zip(lids, atts)
+               if layers is None or l in layers}
+        return res, m
 
     @torch.no_grad()
     def yesno(self, ids, patch_ids=None, unit_ctx=None):

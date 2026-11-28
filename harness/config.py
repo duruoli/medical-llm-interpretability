@@ -189,6 +189,17 @@ ECHO_LIT = {
 }
 LIT.update(ECHO_LIT)
 
+# Non-medical pools (harness/gen_nonmed.py). abstract: exactly the reliabilities stated in the prompt's field
+# guide, so the ideal move is known. fault: NOMINAL values (no literature; not stated in the prompt) -- read
+# asym on the fault pool as relative to an assumed test, the pull does not depend on them.
+NONMED_LIT = {
+    "resonance_zorbic": (0.90, 0.90), "chime_zorbic": (0.80, 0.95), "stain_quellish": (0.85, 0.90),
+    "tail_frandic": (0.90, 0.85), "resin_morvic": (0.75, 0.95),
+    "vib_bearing": (0.85, 0.90), "oil_bearing": (0.80, 0.90), "dye_seal": (0.90, 0.95),
+    "scope_impeller": (0.90, 0.95), "megger_motor": (0.85, 0.90),
+}
+LIT.update(NONMED_LIT)
+
 ECHO_TESTS = {
     "tte_rwma_mi": {
         "target_name": "an acute myocardial infarction",
@@ -439,6 +450,8 @@ ATTRACTOR_PROFILES = {
     "llama": {"target_sides": "PN", "exclude_tests": ["lipase", "amylase", "troponin_mi", "ntprobnp_hf", "ddimer_pe"],
               "exclude_wordings": r"^(new_)?numeric$"},
     "qwen": {"target_sides": "N", "exclude_tests": [], "exclude_wordings": None},
+    # non-medical pools (harness/gen_nonmed.py): both sides reported, nothing excluded
+    "nonmed": {"target_sides": "PN", "exclude_tests": [], "exclude_wordings": None},
 }
 # which disease each test asks about (AUC report item); None = not one of the pool's diseases
 TEST_DISEASE = {"ct_sigmoid": "diverticulitis", "ct_appendix": "appendicitis", "us_appendix": "appendicitis",
@@ -446,4 +459,9 @@ TEST_DISEASE = {"ct_sigmoid": "diverticulitis", "ct_appendix": "appendicitis", "
                 "ct_kidney_stone": None,
                 "tte_rwma_mi": "acute_mi", "troponin_mi": "acute_mi", "tte_rv_pe": "pulmonary_embolism",
                 "ctpa_pe": "pulmonary_embolism", "ddimer_pe": "pulmonary_embolism", "cxr_hf": "heart_failure",
-                "lus_hf": "heart_failure", "ntprobnp_hf": "heart_failure", "cxr_pneumonia": "pneumonia"}
+                "lus_hf": "heart_failure", "ntprobnp_hf": "heart_failure", "cxr_pneumonia": "pneumonia",
+                # non-medical pools (harness/gen_nonmed.py)
+                "vib_bearing": "bearing_wear", "oil_bearing": "bearing_wear", "dye_seal": "seal_leak",
+                "scope_impeller": "impeller_damage", "megger_motor": "motor_winding",
+                "resonance_zorbic": "zorbic", "chime_zorbic": "zorbic", "stain_quellish": "quellish",
+                "tail_frandic": "frandic", "resin_morvic": "morvic"}
