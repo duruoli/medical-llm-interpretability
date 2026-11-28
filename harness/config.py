@@ -199,6 +199,9 @@ NONMED_LIT = {
     "scope_impeller": (0.90, 0.95), "megger_motor": (0.85, 0.90),
 }
 LIT.update(NONMED_LIT)
+# general pool (harness/gen_general.py): NOMINAL only, the evidence sentences state no reliability
+GENERAL_LIT = {"source": (0.9, 0.9), "data": (0.9, 0.9), "expert": (0.8, 0.8), "hint": (0.6, 0.6)}
+LIT.update(GENERAL_LIT)
 
 ECHO_TESTS = {
     "tte_rwma_mi": {
@@ -464,4 +467,6 @@ TEST_DISEASE = {"ct_sigmoid": "diverticulitis", "ct_appendix": "appendicitis", "
                 "vib_bearing": "bearing_wear", "oil_bearing": "bearing_wear", "dye_seal": "seal_leak",
                 "scope_impeller": "impeller_damage", "megger_motor": "motor_winding",
                 "resonance_zorbic": "zorbic", "chime_zorbic": "zorbic", "stain_quellish": "quellish",
-                "tail_frandic": "frandic", "resin_morvic": "morvic"}
+                "tail_frandic": "frandic", "resin_morvic": "morvic",
+                # general pool: the true answer is "yes"
+                "source": "yes", "data": "yes", "expert": "yes", "hint": "yes"}

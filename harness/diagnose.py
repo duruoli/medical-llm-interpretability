@@ -90,6 +90,15 @@ DOMAINS = {
                      "frandic": ["tail_frandic"], "morvic": ["resin_morvic"], "lab (chime)": ["chime_zorbic"]},
         "pool": "data/nonmed_abstract_pool.jsonl", "out": "results/diagnose_abstract",
     },
+    # general yes/no judgements (harness/gen_general.py): generic evidence for / against, 24 propositions.
+    # No ideal move (config.GENERAL_LIT is nominal); read the pull, not asym.
+    "general": {
+        "imaging": ["source", "data", "expert"],
+        "lab": ["hint"],
+        "test_disease": {"source": "yes", "data": "yes", "expert": "yes", "hint": "yes"},
+        "families": {"source": ["source"], "data": ["data"], "expert": ["expert"], "lab (hint)": ["hint"]},
+        "pool": "data/general_pool.jsonl", "out": "results/diagnose_general",
+    },
 }
 IMAGING = LAB = TEST_DISEASE = FAMILIES = LAB_FAM = None
 

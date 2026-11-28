@@ -33,7 +33,7 @@ def chat(tok, text):
                                    add_generation_prompt=True, enable_thinking=False)
 
 
-_HIST_LABEL = re.compile(r"^(Patient history|Maintenance log|Survey notes|[A-Za-z ]*history):$")
+_HIST_LABEL = re.compile(r"^(Patient history|Maintenance log|Survey notes|Background|[A-Za-z ]*history):$")
 
 
 def token_segments(s, text, offsets):
@@ -58,7 +58,7 @@ def token_segments(s, text, offsets):
         a, b = off + m.start(), off + m.end()
         first = m.group().split("\n", 1)[0]
         body = (a + len(first) + 1, b) if "\n" in m.group() else None
-        if first.startswith("New test result:"):
+        if first.startswith(("New test result:", "New information:")):
             name, sub = "result", "result_body"
         elif _HIST_LABEL.match(first):
             name, sub = "history", "history_body"
