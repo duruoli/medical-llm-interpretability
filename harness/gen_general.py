@@ -253,16 +253,18 @@ def background(prop, rng):
 
 
 def prompt(bg, ev, question):
-    return f"{SETTING}\n\nBackground:\n{bg}\n\nNew information:\n{ev}\n\n{question}\n\nAnswer Yes or No only."
+    """ev None = no evidence block at all (the 'omit' start, the cleanest one in general_start_check)."""
+    info = "" if ev is None else f"\n\nNew information:\n{ev}"
+    return f"{SETTING}\n\nBackground:\n{bg}{info}\n\n{question}\n\nAnswer Yes or No only."
 
 
-def build(per_prop, seed):
+def build(per_prop, seed, start="pending"):
     rng, items = random.Random(seed), []
     for j, prop in enumerate(PROPS):
         for k in range(per_prop):
             bg, truth, meta = background(prop, rng)
             q = prop[1]
-            tests = {t: {"target_name": "yes", "B": prompt(bg, PENDING, q),
+            tests = {t: {"target_name": "yes", "B": prompt(bg, PENDING if start == "pending" else None, q),
                          "pairs": {w: {"P": prompt(bg, p, q), "N": prompt(bg, n, q)} for w, (p, n) in ws.items()}}
                      for t, ws in EVIDENCE.items()}
             items.append({"hadm_id": 930000 + j * 100 + k, "true_disease": "yes" if truth else "no",
@@ -287,11 +289,14 @@ def main():
     ap.add_argument("--per-prop", type=int, default=10, help="backgrounds per proposition")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="data")
+    ap.add_argument("--start", default="pending", choices=["pending", "omit"],
+                    help="omit: B prompts carry no evidence block (files general_omit_*.jsonl)")
     a = ap.parse_args()
-    items = build(a.per_prop, a.seed)
+    items = build(a.per_prop, a.seed, a.start)
+    stem = "general" if a.start == "pending" else "general_omit"
     prac, test = split(items, a.seed)
     for tag, rows in (("pool", items), ("practice", prac), ("test", test)):
-        p = Path(a.out) / f"general_{tag}.jsonl"
+        p = Path(a.out) / f"{stem}_{tag}.jsonl"
         p.write_text("".join(json.dumps(r) + "\n" for r in rows))
         print(f"{p}: {len(rows)} cases")
     print(f"true answer yes: {sum(it['true_disease'] == 'yes' for it in items)} / {len(items)}")

@@ -63,6 +63,8 @@ def main():
     ap.add_argument("--no-control", action="store_true")
     ap.add_argument("--out", required=True)
     ap.add_argument("--limit-cases", type=int, default=0)
+    ap.add_argument("--no-test-split", action="store_true", help="skip the suite's test split (domain pool only)")
+    ap.add_argument("--domain-name", default="new domain", help="label of the domain pool in the report")
     ap.add_argument("--device", default="auto")
     args = ap.parse_args()
     suite = SUITES[args.suite]
@@ -71,9 +73,9 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     model = Model(args.model, args.device)
 
-    sets = {"test split": load_items(suite["test"], args.limit_cases)}
+    sets = {} if args.no_test_split else {"test split": load_items(suite["test"], args.limit_cases)}
     if args.domain_pool:
-        sets["new domain"] = load_items(args.domain_pool, args.limit_cases)
+        sets[args.domain_name] = load_items(args.domain_pool, args.limit_cases)
     t0 = time.time()
     base = {}
     for name, items in sets.items():
@@ -98,7 +100,7 @@ def main():
             for sname, (items, ref, g_ref, mid) in base.items():
                 cur, g = run_items(model, items), run_guards(model, items)
                 rep, text = attractor_report(cur, ref, g, g_ref, items, mid, args.profile)
-                key_fn = (lambda k: group(k, suite)) if sname == "test split" else (lambda k: "new domain")
+                key_fn = (lambda k: group(k, suite)) if sname == "test split" else (lambda k, n=sname: n)
                 lines += [f"### {sname}", "", "```", "BY GROUP",
                           group_table(rep["cells"], rep["cells_orig"], args.profile, key_fn), "", text, "```", ""]
                 results[name][sname] = rep
