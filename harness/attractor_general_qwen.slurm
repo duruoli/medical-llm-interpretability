@@ -1,8 +1,8 @@
 #!/bin/bash
 # Continue the Qwen general-pool attractor run (harness/attractor_general.sh is resumable).
-# Hand-over: if the first run is still going on OLD_NODE (an interactive session), stop it first, so the two
-# never write the same files.  Finished steps / conditions are skipped on resume.
-#   sbatch --export=ALL,OLD_NODE=qgpu0404 harness/attractor_general_qwen.slurm
+# Queued early with --begin. Hand-over: if the first run is still going on OLD_NODE (an interactive session), stop
+# it first, drop any output a kill may have cut off, then resume (finished steps / conditions are skipped).
+#   sbatch --begin=now+45minutes --export=ALL,OLD_NODE=qgpu0404 harness/attractor_general_qwen.slurm
 #SBATCH --account=p31777
 #SBATCH --partition=gengpu
 #SBATCH --gres=gpu:a100:1
@@ -44,10 +44,4 @@ if os.path.exists(a):
     except Exception:
         os.remove(a); print("removed cut-off", a)
 PY
-if [ -n "${OLD_NODE:-}" ] && [ "$OLD_NODE" != "$(hostname -s)" ]; then
-  ssh -o BatchMode=yes -o ConnectTimeout=20 "$OLD_NODE" \
-    "pkill -f 'attractor_general.sh qwen35'; pkill -f 'harness.attractor_.*Qwen/Qwen3.5-9B'; sleep 5; pgrep -fa 'Qwen/Qwen3.5-9B' || echo stopped" \
-    >> /projects/p53430/medllm/attractor_gen/qwen35.log 2>&1 || true
-  echo "hand-over from $OLD_NODE $(date)" >> /projects/p53430/medllm/attractor_gen/qwen35.log
-fi
 bash harness/attractor_general.sh qwen35 0 >> /projects/p53430/medllm/attractor_gen/qwen35.log 2>&1
