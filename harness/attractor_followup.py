@@ -32,10 +32,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from harness.attractor_probe import IMG
 from harness.attractor_units import Units, slope, vslope
 from harness.cancel_bins import pick_pairs
-from harness.diagnose import Runner, build_items
+from harness.diagnose import DOMAINS, Runner, build_items, set_domain
 
 
 class Monitor:
@@ -98,34 +97,65 @@ def parse_groups(s):
     return out
 
 
+def groups_from_probe(path, k):
+    """Groups gN / gP = the k components with the most negative median delta (eraser) on that side, from an
+    attractor_probe report.json of the SAME pool and model."""
+    rep = json.loads(Path(path).read_text())
+    names, cells = rep["names"], rep["cells"].values()
+    out = {}
+    for s in "NP":
+        D = np.median(np.array([c["delta"] for c in cells if c["side"] == s]), 0)
+        comps = [names[j] for j in np.argsort(D) if names[j] != "embed" and D[j] < 0][:k]
+        out[f"g{s}"] = (comps, s)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--selection", required=True)
-    ap.add_argument("--groups", required=True, help='e.g. "L=m21,m24,m28,m29" or "N=a23,a27@N;P=m21,m28@P"')
+    ap.add_argument("--groups", default="", help='e.g. "L=m21,m24,m28,m29" or "N=a23,a27@N;P=m21,m28@P"')
+    ap.add_argument("--groups-from-probe", default="", help="probe report.json: adds groups gN / gP (top --k-comp "
+                                                             "erasing components per side)")
+    ap.add_argument("--k-comp", type=int, default=8)
+    ap.add_argument("--fixed-units", default="", help="FILE:KEY, e.g. harness/attractor_abd_units.json:llama -> "
+                                                       "conditions fixed_<name> with exactly those units (no re-ranking)")
+    ap.add_argument("--doses", default="", help="add-back fractions, e.g. 0,0.25,0.5,0.75 (1 = the plain condition)")
+    ap.add_argument("--dose-conds", default="", help="conditions that get the dose series, e.g. top_gN,fixed_top_Lwide")
+    ap.add_argument("--domain", default="abd", choices=list(DOMAINS))
     ap.add_argument("--singles", default="", help="components also added back alone (top units)")
     ap.add_argument("--track", default="", help="neurons for the gate/up split, e.g. m24:14331")
     ap.add_argument("--k-heads", type=int, default=4)
     ap.add_argument("--k-neurons", type=int, default=32)
     ap.add_argument("--pairs", type=int, default=3)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--pool", default="data/sigmoid_pool.jsonl")
+    ap.add_argument("--pool", default=None, help="default: the domain's pool")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--from-saved", action="store_true")
     ap.add_argument("--limit", type=int, default=0, help="patients per test (smoke test only)")
     args = ap.parse_args()
+    set_domain(args.domain)
+    args.pool = args.pool or DOMAINS[args.domain]["pool"]
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     groups = parse_groups(args.groups)
+    if args.groups_from_probe:
+        groups.update(groups_from_probe(args.groups_from_probe, args.k_comp))
+    fixed = {}
+    if args.fixed_units:
+        f, key = args.fixed_units.rsplit(":", 1)
+        fixed = {f"fixed_{n}": sp for n, sp in json.loads(Path(f).read_text())[key].items()}
+    (out / "groups.json").write_text(json.dumps({"groups": groups, "fixed": list(fixed)}))
     singles = [c for c in args.singles.split(",") if c]
-    comps = sorted({c for cs, _ in groups.values() for c in cs} | set(singles), key=lambda c: (int(c[1:]), c[0]))
+    comps = sorted({c for cs, _ in groups.values() for c in cs} | set(singles) | {c for sp in fixed.values() for c in sp},
+                   key=lambda c: (int(c[1:]), c[0]))
     track = [(x.split(":")[0], int(x.split(":")[1])) for x in args.track.split(",") if x]
     sel = json.loads(Path(args.selection).read_text())
     if args.limit:                                   # smoke test only
         sel = {t: v[:args.limit] for t, v in sel.items()}
 
-    items = build_items(args.pool, 0, "orig")
+    items = build_items(args.pool, 0, "orig", args.domain)
     by_id = {it["hadm_id"]: it for it in items}
     tests = [t for t in items[0]["tests"] if sel.get(t)]
     pairs = {t: (pick_pairs(items[0]["tests"][t]["pairs"], args.pairs) if args.pairs else list(items[0]["tests"][t]["pairs"]))
@@ -155,11 +185,16 @@ def main():
                             {t: {c: [] for c in comps} for t in tests}, {t: [] for t in tests})
         rec = {cell: {"m": [], "c": {c: [] for c in comps}, "x": {c: 0.0 for c in comps}, "mon": []} for cell in cells}
         gu = {"B": {t: [] for t in tests}, "S": {ckey(cell): [] for cell in cells}}
+        bcache = {}                     # general pool: one start prompt shared by every test
         for t in tests:
             for hid in sel[t]:
                 T = by_id[hid]["tests"][t]
-                m, con, xin = U.run(tok(T["B"]))
-                mB[t].append(m); monB[t].append(M.vec()); gu["B"][t].append(G.read())
+                if T["B"] not in bcache:
+                    m, con, xin = U.run(tok(T["B"]))
+                    bcache[T["B"]] = (m, {c: v.clone() for c, v in con.items()}, {c: v.clone() for c, v in xin.items()},
+                                      M.vec(), G.read())
+                m, con, xin, mv_, g_ = bcache[T["B"]]
+                mB[t].append(m); monB[t].append(mv_); gu["B"][t].append(g_)
                 for c in comps:
                     cB[t][c].append(con[c].cpu().numpy().astype(np.float32))
                     xB[t][c].append(xin[c].cpu().numpy().astype(np.float32))
@@ -211,6 +246,21 @@ def main():
         conds[f"rand_{g}"] = {c: [int(u) for u in rng.choice(n_units[c], args.k_heads if c[0] == "a" else args.k_neurons,
                                                           replace=False)] for c in cs}
         conds[f"fittop_{g}"] = {c: top_units(c, "deltafit", sd) for c in cs}
+    for name, sp in fixed.items():
+        conds[name] = sp
+        conds[f"{name}_rand"] = {c: [int(u) for u in rng.choice(n_units[c], len(v) if v != "all" else n_units[c],
+                                                             replace=False)] for c, v in sp.items()}
+    # dose series: unit = cell mean + a * (patient's no-result deviation); a = 0 is the patient-mean patch
+    alpha = {n: 1.0 for n in conds}
+    doses = [float(a) for a in args.doses.split(",") if a]
+    for base in [c for c in args.dose_conds.split(",") if c]:
+        if base not in conds:
+            print(f"WARNING: dose base {base} not a condition; skipped", flush=True)
+            continue
+        for a in doses:
+            conds[f"dose{a:g}_{base}"] = conds[base]
+            alpha[f"dose{a:g}_{base}"] = a
+    (out / "conds.json").write_text(json.dumps({"conds": conds, "alpha": alpha}))
 
     # ---------------- part B: add-back runs (patient's no-result deviation on top of the result-prompt cell mean)
     for name, spec in conds.items():
@@ -224,7 +274,7 @@ def main():
             val = {}
             for c in spec:
                 XB = torch.as_tensor(A[f"xB|{c}|{t}"]).float()
-                val[c] = torch.as_tensor(A[f"xmean|{c}|{i}"]).float() + (XB - XB.mean(0))
+                val[c] = torch.as_tensor(A[f"xmean|{c}|{i}"]).float() + alpha[name] * (XB - XB.mean(0))
             ms, mons = [], []
             for k, hid in enumerate(sel[t]):
                 U.patch = {c: (idx[c].to(R.device), val[c][k][idx[c]].to(R.device)) for c in spec}
@@ -269,6 +319,22 @@ def main():
          "|---|---|---|---|---|---|---|---|---|"]
     for name, rows in allres.items():
         L.append(f"| {name} | " + " | ".join(f"{med(rows[s], k):.2f}" for s in "NP" for k in ("pull", "held", "spread", "move")) + " |")
+
+    dose_bases = [c for c in args.dose_conds.split(",") if c in conds]
+    if dose_bases:
+        L += ["", "## Dose series: unit = cell mean + a × (no-result deviation)", "",
+              "a = 0: every patient gets the cell mean in these units (no patient difference through them); a = 1: "
+              "plain add-back. Prediction if the pull is a routing loss: pull falls smoothly with a, move stays flat.", "",
+              "| base | a | N pull | N move | P pull | P move |", "|---|---|---|---|---|---|"]
+        for b in dose_bases:
+            for a, nm in [(alpha[n], n) for n in conds if n.endswith("_" + b) and n.startswith("dose")] + [(1.0, b)]:
+                if nm in allres:
+                    r = allres[nm]
+                    L.append(f"| {b} | {a:g} | {med(r['N'], 'pull'):.2f} | {med(r['N'], 'move'):+.2f} | "
+                             f"{med(r['P'], 'pull'):.2f} | {med(r['P'], 'move'):+.2f} |")
+        b = allres["base"]
+        L.append(f"| (no patch) | – | {med(b['N'], 'pull'):.2f} | {med(b['N'], 'move'):+.2f} | "
+                 f"{med(b['P'], 'pull'):.2f} | {med(b['P'], 'move'):+.2f} |")
 
     L += ["", "## (a) Where does the erasure go when a difference is added back?", "",
           "Sum of block deltas (slope with result − without, on B), median over cells, split at the LAST patched block: "

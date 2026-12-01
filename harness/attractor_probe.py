@@ -43,7 +43,7 @@ import numpy as np
 import torch
 
 from harness.config import PB_RANGE
-from harness.diagnose import Runner, build_items
+from harness.diagnose import DOMAINS, Runner, build_items, set_domain
 
 BLANK = "No history available."
 LO, HI = math.log(PB_RANGE[0] / (1 - PB_RANGE[0])), math.log(PB_RANGE[1] / (1 - PB_RANGE[1]))
@@ -289,12 +289,23 @@ def report(cells, names, meta, out):
     print("\n".join(L[:80]))
 
 
+def _ok(line):
+    try:
+        json.loads(line)
+        return line.endswith("\n")
+    except ValueError:
+        return False
+
+
 # ---- run ----------------------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--pool", default="data/sigmoid_pool.jsonl")
+    ap.add_argument("--domain", default="abd", choices=list(DOMAINS),
+                    help="general: everyday yes/no pool; all four evidence types share one start prompt, so one "
+                         "selection (stratified by proposition) is used for every test")
+    ap.add_argument("--pool", default=None, help="default: the domain's pool")
     ap.add_argument("--question", default="orig")
     ap.add_argument("--max-per-test", type=int, default=80,
                     help="mid-prior patients per test; above this a disease-stratified random sample (0 = all)")
@@ -303,14 +314,20 @@ def main():
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--from-saved", action="store_true")
     args = ap.parse_args()
+    global IMG
+    set_domain(args.domain)
+    IMG = DOMAINS[args.domain]["imaging"]
+    args.pool = args.pool or DOMAINS[args.domain]["pool"]
+    gen = args.domain == "general"
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     rpath, bpath, npath = out / "records.jsonl", out / "blank.json", out / "names.json"
     sel_path = out / "selection.json"
 
     if not args.from_saved:
-        items = build_items(args.pool, 0, args.question)
-        dz = {it["hadm_id"]: it["true_disease"] for it in items}
+        items = build_items(args.pool, 0, args.question, args.domain)
+        # stratum for the random sample: true disease (medical) / proposition (general)
+        dz = {it["hadm_id"]: (str(it["proposition"]) if gen else it["true_disease"]) for it in items}
         R = Runner(args.model, args.device, 1)
         P = Probe(R, [int(x) for x in args.head_layers.split(",") if x])
         npath.write_text(json.dumps({"names": P.names, "model": args.model, "attn": P.attn_ok}))
@@ -319,14 +336,16 @@ def main():
         if sel_path.exists():
             sel = json.loads(sel_path.read_text())
         else:
-            sel = {}
+            sel, mcache = {}, {}
             for t in items[0]["tests"]:
                 mids = []
                 for it in items:
-                    m = R.margins([it["tests"][t]["B"]])[0]["m"]
-                    if LO < m < HI:
-                        mids.append((it["hadm_id"], it["true_disease"]))
-                sel[t] = pick_mid(mids, args.max_per_test, args.seed, t)
+                    p = it["tests"][t]["B"]
+                    if p not in mcache:
+                        mcache[p] = R.margins([p])[0]["m"]
+                    if LO < mcache[p] < HI:
+                        mids.append((it["hadm_id"], dz[it["hadm_id"]]))
+                sel[t] = pick_mid(mids, args.max_per_test, args.seed, "shared" if gen else t)
                 print(f"{t}: {len(mids)} mid-prior, using {len(sel[t])} ({(time.time() - t0) / 60:.1f} min)", flush=True)
             sel_path.write_text(json.dumps(sel))
             (out / "selection_dz.json").write_text(json.dumps({t: {str(h): dz[h] for h in v} for t, v in sel.items()}))
@@ -341,16 +360,22 @@ def main():
                         blank[f"{t}|{w}|{side}"] = P.run(rep(pr[side]), {})
             bpath.write_text(json.dumps(blank))
         # phase 2: per patient, all selected tests, B + every wording P/N with decomposition
+        if rpath.exists():                         # drop a line cut off by a killed run, then resume
+            good = [l for l in open(rpath) if _ok(l)]
+            rpath.write_text("".join(good))
         done = {json.loads(l)["hadm_id"] for l in open(rpath)} if rpath.exists() else set()
         todo = [it for it in items if it["hadm_id"] not in done and any(it["hadm_id"] in v for v in sel.values())]
         errs = []
         for k, it in enumerate(todo):
             rec = {"hadm_id": it["hadm_id"], "tests": {}}
+            bcache = {}                                # general pool: the start prompt is the same for every test
             for t, T in it["tests"].items():
                 if it["hadm_id"] not in sel.get(t, []):
                     continue
                 sp = lambda s: hist_span(s, it["history"])
-                row = {"B": P.run(T["B"], sp(T["B"])), "pairs": {}}
+                if T["B"] not in bcache:
+                    bcache[T["B"]] = P.run(T["B"], sp(T["B"]))
+                row = {"B": bcache[T["B"]], "pairs": {}}
                 for w, pr in T["pairs"].items():
                     row["pairs"][w] = {side: P.run(pr[side], sp(pr[side])) for side in "PN"}
                 errs += [row["B"]["decomp_err"]]
@@ -361,7 +386,7 @@ def main():
             print(f"{k + 1}/{len(todo)} patients, {el / 60:.1f} min, ~{el / (k + 1) * (len(todo) - k - 1) / 60:.0f} min left; "
                   f"decomp err max {max(errs):.3g}", flush=True)
     names = json.loads(npath.read_text())["names"]
-    recs = [json.loads(l) for l in open(rpath)]
+    recs = [json.loads(l) for l in open(rpath) if _ok(l)]
     blank = json.loads(bpath.read_text()) if bpath.exists() else {}
     errs = [r["tests"][t]["B"]["decomp_err"] for r in recs for t in r["tests"]]
     meta = {"model": json.loads(npath.read_text())["model"], "n_patients": len(recs),
