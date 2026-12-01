@@ -20,6 +20,29 @@ conda activate "$PROJ/envs/interp"
 export LD_LIBRARY_PATH="$CONDA_PREFIX/lib:$LD_LIBRARY_PATH"
 export HF_HOME="$PROJ/.cache/huggingface" HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false
 cd /home/dlf8982/AAA/medical-llm-interpretability
+D=/projects/p53430/medllm/attractor_gen/qwen35
+echo "=== slurm job $SLURM_JOB_ID on $(hostname) $(date): hand-over from ${OLD_NODE:-none}" >> $D/../qwen35.log
+if [ -n "${OLD_NODE:-}" ]; then
+  ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=20 "$OLD_NODE" \
+    'pkill -f "attractor_general.sh qwen35"; pkill -f "harness.attractor_(followup|probe) --model Qwen"' || true
+  sleep 30
+fi
+python - <<'PY' >> $D/../qwen35.log 2>&1
+import json, glob, os
+import numpy as np
+D = "/projects/p53430/medllm/attractor_gen/qwen35"
+for f in glob.glob(f"{D}/fu/cond_*.json"):
+    try:
+        json.load(open(f))
+    except Exception:
+        os.remove(f); print("removed cut-off", f)
+a = f"{D}/fu/A.npz"
+if os.path.exists(a):
+    try:
+        z = np.load(a); [z[k] for k in z.files]
+    except Exception:
+        os.remove(a); print("removed cut-off", a)
+PY
 if [ -n "${OLD_NODE:-}" ] && [ "$OLD_NODE" != "$(hostname -s)" ]; then
   ssh -o BatchMode=yes -o ConnectTimeout=20 "$OLD_NODE" \
     "pkill -f 'attractor_general.sh qwen35'; pkill -f 'harness.attractor_.*Qwen/Qwen3.5-9B'; sleep 5; pgrep -fa 'Qwen/Qwen3.5-9B' || echo stopped" \
