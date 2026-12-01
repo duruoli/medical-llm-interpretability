@@ -24,7 +24,8 @@ D=/projects/p53430/medllm/attractor_gen/qwen35
 echo "=== slurm job $SLURM_JOB_ID on $(hostname) $(date): hand-over from ${OLD_NODE:-none}" >> $D/../qwen35.log
 if [ -n "${OLD_NODE:-}" ]; then
   ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=20 "$OLD_NODE" \
-    'pkill -f "attractor_general.sh qwen35"; pkill -f "harness.attractor_(followup|probe) --model Qwen"' || true
+    'pkill -f "[a]ttractor_general.sh qwen35"; pkill -f "[h]arness.attractor_(followup|probe) --model Qwen"' || true
+  # ([a]/[h] so the patterns do not match this ssh command's own shell)
   sleep 30
 fi
 python - <<'PY' >> $D/../qwen35.log 2>&1
