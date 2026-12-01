@@ -221,7 +221,8 @@ def main():
                 S = np.stack(r["c"][c]); Bc = np.stack(cB[t][c]); mb = np.array(mB[t])
                 save[f"delta|{c}|{i}"] = vslope(mb, S) - vslope(mb, Bc)
                 save[f"deltafit|{c}|{i}"] = vslope(mb[fit[t]], S[fit[t]]) - vslope(mb[fit[t]], Bc[fit[t]])
-        np.savez(apath, **save)
+        np.savez(str(apath) + ".tmp.npz", **save)     # write then rename: a killed run leaves no half file
+        Path(str(apath) + ".tmp.npz").replace(apath)
         (out / "A.json").write_text(json.dumps({"model": args.model, "cells": cells, "comps": comps, "names": M.names,
                                                 "fit": {t: fit[t].tolist() for t in tests}, "gateup": gu,
                                                 "minutes": (time.time() - t0) / 60}))
@@ -265,6 +266,12 @@ def main():
     # ---------------- part B: add-back runs (patient's no-result deviation on top of the result-prompt cell mean)
     for name, spec in conds.items():
         pth = out / f"cond_{name}.json"
+        if pth.exists() and not args.from_saved:
+            try:
+                json.loads(pth.read_text())
+            except ValueError:                           # cut off by a killed run (older code wrote in place)
+                print(f"redo {pth.name}: unreadable", flush=True)
+                pth.unlink()
         if pth.exists() or args.from_saved:
             continue
         t0 = time.time()
@@ -282,7 +289,9 @@ def main():
                 mons.append(M.vec().tolist())
             U.patch = {}
             res[ckey((t, w, s))] = {"m": ms, "mon": mons}
-        pth.write_text(json.dumps({"spec": spec, "results": res}))
+        tmp = pth.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"spec": spec, "results": res}))
+        tmp.replace(pth)
         print(f"B {name}: {(time.time() - t0) / 60:.1f} min", flush=True)
 
     # ---------------- report
