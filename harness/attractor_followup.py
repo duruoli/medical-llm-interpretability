@@ -25,6 +25,7 @@ Output: A.npz / A.json, cond_<name>.json, REPORT.md, report.json.
 """
 import argparse
 import json
+import os
 import re
 import time
 from pathlib import Path
@@ -134,6 +135,8 @@ def main():
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--from-saved", action="store_true")
     ap.add_argument("--limit", type=int, default=0, help="patients per test (smoke test only)")
+    ap.add_argument("--reverse", action="store_true", help="run the add-back conditions last-to-first (a second GPU "
+                                                           "working the same --out from the other end; finished files are skipped)")
     args = ap.parse_args()
     set_domain(args.domain)
     args.pool = args.pool or DOMAINS[args.domain]["pool"]
@@ -264,7 +267,7 @@ def main():
     (out / "conds.json").write_text(json.dumps({"conds": conds, "alpha": alpha}))
 
     # ---------------- part B: add-back runs (patient's no-result deviation on top of the result-prompt cell mean)
-    for name, spec in conds.items():
+    for name, spec in (list(conds.items())[::-1] if args.reverse else conds.items()):
         pth = out / f"cond_{name}.json"
         if pth.exists() and not args.from_saved:
             try:
@@ -289,7 +292,7 @@ def main():
                 mons.append(M.vec().tolist())
             U.patch = {}
             res[ckey((t, w, s))] = {"m": ms, "mon": mons}
-        tmp = pth.with_suffix(".tmp")
+        tmp = pth.with_suffix(f".{os.getpid()}.tmp")       # own name: two GPUs may meet on one condition
         tmp.write_text(json.dumps({"spec": spec, "results": res}))
         tmp.replace(pth)
         print(f"B {name}: {(time.time() - t0) / 60:.1f} min", flush=True)
