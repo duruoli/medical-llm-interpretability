@@ -52,9 +52,12 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     meta = json.loads((fu / "A.json").read_text())
     cells = [tuple(c) for c in meta["cells"]]
-    allconds = json.loads((fu / "conds.json").read_text())["conds"]
     names = [c for c in args.conds.split(",") if c]
-    conds = {n: allconds[n] for n in names}
+    if (fu / "conds.json").exists():
+        allconds = json.loads((fu / "conds.json").read_text())["conds"]
+        conds = {n: allconds[n] for n in names}
+    else:                                        # older follow-up runs (abdominal v3): the unit set is in each cond file
+        conds = {n: json.loads((fu / f"cond_{n}.json").read_text())["spec"] for n in names}
     betas = [float(b) for b in args.betas.split(",") if b]
     comps = sorted({c for sp in conds.values() for c in sp}, key=lambda c: (int(c[1:]), c[0]))
     sel = json.loads(Path(args.selection).read_text())
